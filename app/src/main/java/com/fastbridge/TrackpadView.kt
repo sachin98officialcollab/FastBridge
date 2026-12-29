@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.*
 import android.os.Handler
 import android.os.Looper
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -38,10 +37,12 @@ class TrackpadView(context: Context) : View(context) {
     private var twoFinger = false
     private var isDragging = false
     private var scrollAccum = 0f
-    private var accX = 0f
-    private var accY = 0f
     private var lastTwoY = 0f
     private var lastTapTime = 0L
+
+    private var accX = 0f
+    private var accY = 0f
+    private var gain = 1.0f
 
     private var rx = 0f
     private var ry = 0f
@@ -116,7 +117,7 @@ class TrackpadView(context: Context) : View(context) {
         hintPaint.textSize = dpf(10f)
         hintPaint.color = 0x558A968C.toInt()
         if (!isDragging) {
-            canvas.drawText("TAP  •  DOUBLE-TAP  •  LONG-PRESS DRAG  •  2-FINGER SCROLL", w / 2f, h / 2f + dpf(22f), hintPaint)
+            canvas.drawText("TAP • DOUBLE-TAP • LONG-PRESS DRAG • 2-FINGER SCROLL", w / 2f, h / 2f + dpf(22f), hintPaint)
         }
     }
 
@@ -127,7 +128,7 @@ class TrackpadView(context: Context) : View(context) {
                 lastX = e.x; lastY = e.y
                 downTime = System.currentTimeMillis()
                 moved = 0f; twoFinger = false; isDragging = false
-                scrollAccum = 0f; accX = 0f; accY = 0f
+                scrollAccum = 0f; accX = 0f; accY = 0f; gain = 1.0f
                 startRipple(e.x, e.y)
                 handler.postDelayed(dragRunnable, 340)
                 glow = 1f; invalidate()
@@ -147,7 +148,8 @@ class TrackpadView(context: Context) : View(context) {
                     val avgY = (e.getY(0) + e.getY(1)) / 2f
                     val dy = avgY - lastTwoY
                     lastTwoY = avgY
-                    scrollAccum += dy * 0.35f
+                    // Gentle discrete wheel scrolling (tuned: ~1 tick per 24px finger move)
+                    scrollAccum += dy * 0.04f
                     val steps = scrollAccum.toInt()
                     if (steps != 0) {
                         scrollAccum -= steps
@@ -157,10 +159,22 @@ class TrackpadView(context: Context) : View(context) {
                     val rawDx = e.x - lastX
                     val rawDy = e.y - lastY
                     lastX = e.x; lastY = e.y
-                    moved += hypot(rawDx, rawDy)
+                    val speed = hypot(rawDx, rawDy)
+                    moved += speed
                     if (moved > dpf(14f)) handler.removeCallbacks(dragRunnable)
-                    accX += rawDx * 0.40f
-                    accY += rawDy * 0.40f
+
+                    // Speed-adaptive cursor gain:
+                    // slow = precise, fast swipe = crosses Mac screen in ~1 swipe
+                    val targetGain = when {
+                        speed < 3f -> 0.65f
+                        speed < 10f -> 1.15f
+                        speed < 20f -> 1.75f
+                        else -> 2.50f
+                    }
+                    gain = gain * 0.72f + targetGain * 0.28f
+
+                    accX += rawDx * gain
+                    accY += rawDy * gain
                     val ix = accX.toInt()
                     val iy = accY.toInt()
                     if (ix != 0 || iy != 0) {
@@ -184,8 +198,9 @@ class TrackpadView(context: Context) : View(context) {
                         hid?.sendMouse(1, 0, 0); hid?.sendMouse(0, 0, 0)
                         lastTapTime = now; startRipple(e.x, e.y)
                     }
-                    }
-                downTime = 0; twoFinger = false; accX = 0f; accY = 0f
+                }
+                downTime = 0; twoFinger = false
+                accX = 0f; accY = 0f; scrollAccum = 0f; gain = 1.0f
                 animateGlow(0.3f)
             }
         }

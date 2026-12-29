@@ -6,7 +6,7 @@ import android.graphics.*
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import kotlin.math.abs
+import kotlin.math.hypot
 
 class CursorStripView(context: Context) : View(context) {
 
@@ -50,12 +50,12 @@ class CursorStripView(context: Context) : View(context) {
     private var glow = 0.35f
     private var glowAnim: ValueAnimator? = null
 
-    private var downTime = 0L
+    private var active = false
     private var lastY = 0f
     private var accY = 0f
     private var scrollAcc = 0f
+    private var gain = 1.0f
     private var mode = 0 // 0=none, 1=cursor Y, 2=scroll
-    private var active = false
     private var thumbPos = 0.5f
 
     private var rx = 0f
@@ -101,7 +101,7 @@ class CursorStripView(context: Context) : View(context) {
         borderPaint.strokeWidth = dpf(1.5f)
         canvas.drawRoundRect(dpf(1.5f), dpf(1.5f), w - dpf(1.5f), h - dpf(1.5f), r, r, borderPaint)
 
-        // Mouse icon centered
+        // Mouse icon
         val cx = w * 0.42f
         val cy = h * 0.50f
         val mw = dpf(16f)
@@ -110,17 +110,15 @@ class CursorStripView(context: Context) : View(context) {
         canvas.drawRoundRect(rect, mw / 2f, mw / 2f, iconPaint)
         canvas.drawLine(cx, rect.top, cx, cy, iconPaint)
         canvas.drawLine(rect.left, cy, rect.right, cy, iconPaint)
-        // wheel highlight
         val wheelPaint = Paint(iconPaint).apply { color = T.NEON; strokeWidth = dpf(2.2f) }
         canvas.drawLine(cx, cy - dpf(6f), cx, cy - dpf(1f), wheelPaint)
 
-        // Right-side vertical scroll track
+        // Right vertical scroll track
         val tx = w - dpf(12f)
         val topY = dpf(30f)
         val botY = h - dpf(30f)
         canvas.drawLine(tx, topY, tx, botY, trackPaint)
 
-        // Chevrons ^ and v
         val cs = dpf(5f)
         canvas.drawLine(tx - cs, topY - dpf(6f), tx, topY - dpf(11f), chevronPaint)
         canvas.drawLine(tx, topY - dpf(11f), tx + cs, topY - dpf(6f), chevronPaint)
@@ -128,11 +126,9 @@ class CursorStripView(context: Context) : View(context) {
         canvas.drawLine(tx - cs, botY + dpf(6f), tx, botY + dpf(11f), chevronPaint)
         canvas.drawLine(tx, botY + dpf(11f), tx + cs, botY + dpf(6f), chevronPaint)
 
-        // Thumb indicator on track
         val thumbY = topY + (botY - topY) * thumbPos
         canvas.drawCircle(tx, thumbY, dpf(3.2f), thumbPaint)
 
-        // Ripple
         if (rActive && rAlpha > 0f) {
             ripplePaint.alpha = (rAlpha * 220).toInt().coerceIn(0, 255)
             ripplePaint.strokeWidth = dpf(1.8f)
@@ -150,16 +146,15 @@ class CursorStripView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 active = true
                 lastY = e.y
-                downTime = System.currentTimeMillis()
-                accY = 0f; scrollAcc = 0f
+                accY = 0f; scrollAcc = 0f; gain = 1.0f
                 startRipple(e.x, e.y)
                 glow = 1f; invalidate()
 
                 if (e.x >= trackZone || e.y <= dpf(26f) || e.y >= h - dpf(26f)) {
                     mode = 2
                     thumbPos = ((e.y - dpf(30f)) / (h - dpf(60f)).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    if (e.y <= dpf(26f)) hid?.sendMouse(0, 0, 0, -3)
-                    else if (e.y >= h - dpf(26f)) hid?.sendMouse(0, 0, 0, 3)
+                    if (e.y <= dpf(26f)) hid?.sendMouse(0, 0, 0, -1)
+                    else if (e.y >= h - dpf(26f)) hid?.sendMouse(0, 0, 0, 1)
                 } else {
                     mode = 1
                 }
@@ -169,14 +164,23 @@ class CursorStripView(context: Context) : View(context) {
                 val rawDy = e.y - lastY
                 lastY = e.y
                 if (mode == 1) {
-                    accY += rawDy * 0.40f
+                    val speed = kotlin.math.abs(rawDy)
+                    val targetGain = when {
+                        speed < 2f -> 0.65f
+                        speed < 6f -> 1.15f
+                        speed < 12f -> 1.75f
+                        else -> 2.40f
+                    }
+                    gain = gain * 0.72f + targetGain * 0.28f
+                    accY += rawDy * gain
                     val iy = accY.toInt()
                     if (iy != 0) {
                         accY -= iy
                         hid?.sendMouse(0, 0, iy)
                     }
                 } else if (mode == 2) {
-                    scrollAcc += rawDy * 0.22f
+                    // Gentle scroll like the main trackpad
+                    scrollAcc += rawDy * 0.04f
                     val steps = scrollAcc.toInt()
                     if (steps != 0) {
                         scrollAcc -= steps
@@ -187,9 +191,8 @@ class CursorStripView(context: Context) : View(context) {
                 glow = 1f; invalidate()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                active = false
-                mode = 0
-                accY = 0f; scrollAcc = 0f
+                active = false; mode = 0
+                accY = 0f; scrollAcc = 0f; gain = 1.0f
                 animateGlow(0.35f)
             }
         }
