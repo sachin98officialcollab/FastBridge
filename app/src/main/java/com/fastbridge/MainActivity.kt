@@ -74,7 +74,7 @@ class MainActivity : AppCompatActivity() {
         val status: TextView, val cancel: TextView, val retry: TextView
     ) { var token: CancelToken? = null }
 
-    private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
         for (u in uris) {
             val (n, s) = FileModule.queryFileInfo(this, u)
@@ -578,7 +578,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = 0.1f
         })
         targetCard.addView(TextView(this).apply {
-            text = "Run on Mac Terminal:  python3 -m http.server 9000 --bind 0.0.0.0"
+            text = "Run the FastBridge receiver on Mac (Terminal), port 9000"
             setTextColor(T.TEXT_DIM); textSize = 10f; setPadding(0, dp(4), 0, dp(8))
         })
 
