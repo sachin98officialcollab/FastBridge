@@ -16,6 +16,24 @@ class HidModule(private val context: Context) {
     private var hid: BluetoothHidDevice? = null
     private var connected: BluetoothDevice? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+    private val reconnectRunnable = object : Runnable {
+        override fun run() {
+            if (isConnected) return
+            tryAutoConnect()
+            if (!isConnected) reconnectHandler.postDelayed(this, 2500)
+        }
+    }
+    private fun tryAutoConnect() {
+        val h = hid ?: return
+        val bonded = adapter?.bondedDevices ?: return
+        for (d in bonded) {
+            val nm = d.name ?: ""
+            val isMac = nm.contains("Mac", true) || nm.contains("Sachin", true) ||
+                d.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.COMPUTER
+            if (isMac) { try { h.connect(d) } catch (_: Exception) {} }
+        }
+    }
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hid-io").apply { priority = Thread.MAX_PRIORITY }
     }
@@ -33,14 +51,15 @@ class HidModule(private val context: Context) {
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onConnectionStateChanged(device: BluetoothDevice, st: Int) {
             if (st == BluetoothProfile.STATE_CONNECTED) {
-                connected = device; isConnected = true; updateState("MacBook Connected")
+                connected = device; isConnected = true; updateState("MacBook Connected"); reconnectHandler.removeCallbacks(reconnectRunnable)
             } else {
-                connected = null; isConnected = false; updateState("Not Connected")
+                connected = null; isConnected = false; updateState("Not Connected"); reconnectHandler.removeCallbacks(reconnectRunnable); reconnectHandler.postDelayed(reconnectRunnable, 1200)
             }
         }
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, reg: Boolean) {
             registered = reg
             updateState(if (reg) "HID Ready • Discoverable" else "HID registration failed")
+            if (reg) { reconnectHandler.removeCallbacks(reconnectRunnable); reconnectHandler.postDelayed(reconnectRunnable, 500) }
         }
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {}
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {}

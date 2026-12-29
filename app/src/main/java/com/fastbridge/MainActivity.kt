@@ -74,6 +74,25 @@ class MainActivity : AppCompatActivity() {
         val status: TextView, val cancel: TextView, val retry: TextView
     ) { var token: CancelToken? = null }
 
+    private var p2p: P2PModule? = null
+    private lateinit var p2pRoom: AppCompatEditText
+    private lateinit var p2pStatus: TextView
+    private lateinit var p2pBar: ProgressBar
+    private lateinit var p2pPct: TextView
+
+    private val pickP2P = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        val module = p2p
+        if (module == null) {
+            Toast.makeText(this, "Enter room code and tap CONNECT first", Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
+        for (u in uris) {
+            val (n, sz) = FileModule.queryFileInfo(this, u)
+            module.send(u, n, sz)
+        }
+    }
+
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
         for (u in uris) {
@@ -117,6 +136,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.decorView.isHapticFeedbackEnabled = false
         window.statusBarColor = T.BG
         window.navigationBarColor = T.BG
         root = FrameLayout(this).apply { setBackgroundColor(T.BG) }
@@ -139,9 +159,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun oval(c: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(c) }
 
-    private fun vib() {
-        try { window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) } catch (_: Exception) {}
-    }
+    private fun vib() {}
 
     private fun buildPage1() {
         page1 = FrameLayout(this)
@@ -567,8 +585,10 @@ class MainActivity : AppCompatActivity() {
     private fun buildFilePane() {
         filePane = ScrollView(this).apply { isFillViewport = true; overScrollMode = View.OVER_SCROLL_NEVER }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(2), dp(2), dp(2), dp(16)) }
+        col.addView(buildP2PCard(), LinearLayout.LayoutParams(MP, WC).apply { bottomMargin = dp(12) })
 
         val targetCard = LinearLayout(this).apply {
+            visibility = View.GONE
             orientation = LinearLayout.VERTICAL
             background = rounded(T.SURFACE, 16f, T.NEON_STROKE, 0.6f)
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -753,6 +773,81 @@ class MainActivity : AppCompatActivity() {
             })
             recvBox.addView(r)
         }
+    }
+
+    private fun buildP2PCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(T.SURFACE, 16f, T.NEON_STROKE, 0.6f)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        card.addView(TextView(this).apply {
+            text = "P2P STREAM • CODE ONLY (NO IP / ANY WI-FI)"
+            setTextColor(T.NEON); textSize = 11f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = 0.1f
+        })
+        card.addView(TextView(this).apply {
+            text = "Mac Chrome: open receiver.html → choose save folder → type its 6-char room here. WebRTC direct or TURN relay; file is not stored on cloud."
+            setTextColor(T.TEXT_DIM); textSize = 10f; setPadding(0, dp(4), 0, dp(8))
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        p2pRoom = AppCompatEditText(this).apply {
+            hint = "ROOM e.g. ABC123"
+            setHintTextColor(0xFF6B7280.toInt()); setTextColor(T.TEXT)
+            textSize = 14f; typeface = medium(); setSingleLine(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(T.SURFACE_2, 12f, T.NEON_STROKE, 0.4f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+        }
+        val conn = TextView(this).apply {
+            text = "CONNECT"; gravity = Gravity.CENTER; setTextColor(T.BG); textSize = 11f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = 0.06f
+            background = rippleDrawable(rounded(T.NEON, 12f), 0x88FFFFFF.toInt())
+            isClickable = true; setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { connectP2P() }
+        }
+        row.addView(p2pRoom, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) })
+        row.addView(conn, LinearLayout.LayoutParams(WC, dp(42)))
+        card.addView(row)
+
+        val pick = TextView(this).apply {
+            text = "▲ PICK FILES & SEND P2P"
+            gravity = Gravity.CENTER; setTextColor(T.BG); textSize = 12f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = 0.08f
+            background = rippleDrawable(rounded(T.NEON, 14f), 0x88FFFFFF.toInt())
+            isClickable = true; setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { pickP2P.launch(arrayOf("*/*")) }
+        }
+        card.addView(pick, LinearLayout.LayoutParams(MP, WC).apply { topMargin = dp(8) })
+
+        p2pBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000; progress = 0 }
+        card.addView(p2pBar, LinearLayout.LayoutParams(MP, dp(6)).apply { topMargin = dp(8) })
+        p2pPct = TextView(this).apply { setTextColor(T.NEON); textSize = 10f; setPadding(0, dp(4), 0, 0) }
+        p2pStatus = TextView(this).apply { text = "Not connected"; setTextColor(T.TEXT_DIM); textSize = 10.5f }
+        card.addView(p2pPct)
+        card.addView(p2pStatus)
+        return card
+    }
+
+    private fun connectP2P() {
+        val code = p2pRoom.text?.toString()?.trim()?.uppercase().orEmpty()
+        if (code.length < 4) {
+            Toast.makeText(this, "Enter room code from Mac receiver page", Toast.LENGTH_SHORT).show()
+            return
+        }
+        p2p?.stop()
+        val mod = P2PModule(this)
+        p2p = mod
+        mod.onStatus = { msg -> runOnUiThread { if (::p2pStatus.isInitialized) p2pStatus.text = msg } }
+        mod.onProgress = { sent, total -> runOnUiThread {
+            if (::p2pBar.isInitialized) {
+                val p = if (total > 0) (sent * 1000 / total).toInt().coerceIn(0, 1000) else 0
+                p2pBar.progress = p
+                p2pPct.text = "${p / 10}%  ${kb(sent)} / ${kb(total)}"
+            }
+        } }
+        mod.start(code)
     }
 
     private fun discoverable() {

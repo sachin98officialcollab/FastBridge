@@ -51,7 +51,6 @@ class TrackpadView(context: Context) : View(context) {
         if (downTime > 0 && !twoFinger && moved < dpf(14f) && !isDragging) {
             isDragging = true
             BridgeService.instance?.hid?.sendMouse(1, 0, 0)
-            try { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}
             glow = 1f
             invalidate()
         }
@@ -127,7 +126,6 @@ class TrackpadView(context: Context) : View(context) {
                 downTime = System.currentTimeMillis()
                 moved = 0f; twoFinger = false; isDragging = false; scrollAccum = 0f
                 startRipple(e.x, e.y)
-                try { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) } catch (_: Exception) {}
                 handler.postDelayed(dragRunnable, 340)
                 glow = 1f; invalidate()
             }
@@ -176,8 +174,7 @@ class TrackpadView(context: Context) : View(context) {
                         hid?.sendMouse(1, 0, 0); hid?.sendMouse(0, 0, 0)
                         lastTapTime = now; startRipple(e.x, e.y)
                     }
-                    try { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) } catch (_: Exception) {}
-                }
+                    }
                 downTime = 0; twoFinger = false
                 animateGlow(0.3f)
             }

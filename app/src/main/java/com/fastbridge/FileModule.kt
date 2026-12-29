@@ -19,6 +19,12 @@ interface UploadCallback {
     fun onError(message: String)
 }
 
+interface CloudCallback {
+    fun onProgress(sent: Long, total: Long)
+    fun onSuccess(url: String)
+    fun onError(message: String)
+}
+
 class CancelToken {
     val cancelled = AtomicBoolean(false)
     @Volatile private var conn: HttpURLConnection? = null
@@ -325,5 +331,115 @@ async function up(){
             }.start()
             return token
         }
+
+        fun uploadToCloud(
+            context: Context, uri: Uri, name: String, size: Long, callback: CloudCallback
+        ) {
+            Thread {
+                try {
+                    val safe = name.replace("\"", "_")
+                    val boundary = "----FastBridge" + System.currentTimeMillis()
+                    val head = ("--" + boundary + "\r\n" +
+                        "Content-Disposition: form-data; name=\"file\"; filename=\"" + safe + "\"\r\n" +
+                        "Content-Type: application/octet-stream\r\n\r\n").toByteArray()
+                    val tail = ("\r\n--" + boundary + "--\r\n").toByteArray()
+                    val conn = (URL("https://temp.sh/upload").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 15000
+                        readTimeout = 60000
+                        setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary)
+                        setRequestProperty("User-Agent", "FastBridge/3.0")
+                    }
+                    val totalLen = if (size > 0) head.size.toLong() + size + tail.size else -1
+                    if (totalLen in 1..Int.MAX_VALUE) conn.setFixedLengthStreamingMode(totalLen.toInt())
+                    else conn.setChunkedStreamingMode(32 * 1024)
+                    val ins = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open file")
+                    ins.use { input ->
+                        conn.outputStream.use { out ->
+                            out.write(head)
+                            val buf = ByteArray(32 * 1024)
+                            var sent = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                sent += n
+                                callback.onProgress(sent, if (size > 0) size else sent)
+                            }
+                            out.write(tail)
+                            out.flush()
+                        }
+                    }
+                    val code = conn.responseCode
+                    val resp = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                    if (code in 200..299 && resp.startsWith("http")) {
+                        callback.onSuccess(resp)
+                    } else {
+                        callback.onError("Cloud HTTP $code $resp")
+                    }
+                } catch (e: Exception) {
+                    callback.onError(e.message ?: "Cloud upload failed")
+                }
+            }.start()
+        }
+    }
+
+    fun downloadFromUrl(urlStr: String, cb: (Boolean, String) -> Unit) {
+        Thread {
+            try {
+                var current = urlStr.trim()
+                var conn: HttpURLConnection? = null
+                var hops = 0
+                while (hops < 6) {
+                    val c = (URL(current).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        setRequestProperty("User-Agent", "Mozilla/5.0 FastBridge")
+                    }
+                    val code = c.responseCode
+                    if (code in 300..399) {
+                        val loc = c.getHeaderField("Location")
+                        c.disconnect()
+                        if (loc != null) {
+                            current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                            hops++
+                            continue
+                        }
+                    }
+                    conn = c
+                    break
+                }
+                val c = conn ?: throw IOException("Redirect failed")
+                if (c.responseCode !in 200..299) throw IOException("HTTP " + c.responseCode)
+                val cd = c.getHeaderField("Content-Disposition")
+                val urlName = current.substringBefore("?").substringAfterLast("/")
+                var name = if (urlName.contains(".") && !urlName.startsWith("http")) urlName else "mac_file_" + System.currentTimeMillis()
+                if (cd != null) {
+                    val m = Regex("filename=\"?([^\";]+)\"?").find(cd)
+                    if (m != null) name = m.groupValues[1]
+                }
+                name = sanitize(decode(name))
+                val tmp = File(receivedDir, name + ".part")
+                val dest = File(receivedDir, name)
+                c.inputStream.use { ins ->
+                    FileOutputStream(tmp).use { fos ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            fos.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                tmp.renameTo(dest)
+                main.post { onReceivedChanged?.invoke() }
+                cb(true, name)
+            } catch (e: Exception) {
+                cb(false, e.message ?: "Download failed")
+            }
+        }.start()
     }
 }
