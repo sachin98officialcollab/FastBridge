@@ -3,9 +3,7 @@ package com.fastbridge
 import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
-import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
+import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 
 @SuppressLint("MissingPermission")
@@ -13,27 +11,28 @@ class HidModule(private val context: Context) {
 
     private val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? = mgr.adapter
-
     private var hid: BluetoothHidDevice? = null
     private var connected: BluetoothDevice? = null
-
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hid-io").apply { priority = Thread.MAX_PRIORITY }
     }
 
     var onState: ((String) -> Unit)? = null
+    var registered = false
+        private set
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 connected = device
-                onState?.invoke("HID connected: ${device.name}")
+                onState?.invoke("HID connected: \${device.name}")
             } else {
                 onState?.invoke("HID disconnected")
             }
         }
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-            onState?.invoke(if (registered) "HID registered — pair from Mac Bluetooth settings" else "HID unregistered")
+            this@HidModule.registered = registered
+            onState?.invoke(if (registered) "HID registered. Open Bluetooth -> Pair new device on phone, then scan on Mac." else "HID registration failed")
         }
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {}
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {}
@@ -42,9 +41,16 @@ class HidModule(private val context: Context) {
     }
 
     fun start() {
-        val proxyListener = object : BluetoothProfile.ServiceListener {
-            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                val h = proxy as BluetoothHidDevice
+        if (adapter == null) { onState?.invoke("No Bluetooth adapter"); return }
+        if (!adapter.isEnabled) { onState?.invoke("Bluetooth is OFF"); return }
+
+        adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
+                val h = proxy as? BluetoothHidDevice
+                if (h == null) {
+                    onState?.invoke("Phone does not support Bluetooth HID Device profile")
+                    return
+                }
                 hid = h
                 val sdp = BluetoothHidDeviceAppSdpSettings(
                     "FastBridge HID",
@@ -53,11 +59,14 @@ class HidModule(private val context: Context) {
                     BluetoothHidDevice.SUBCLASS1_COMBO,
                     HID_REPORT_DESCRIPTOR
                 )
-                h.registerApp(sdp, null, null, { true }, callback)
+                val ok = h.registerApp(sdp, null, null, ContextCompat.getMainExecutor(context), callback)
+                if (!ok) onState?.invoke("registerApp returned false (HID profile blocked by firmware?)")
             }
-            override fun onServiceDisconnected(profile: Int) { hid = null }
-        }
-        adapter?.getProfileProxy(context, proxyListener, BluetoothProfile.HID_DEVICE)
+            override fun onServiceDisconnected(profile: Int) {
+                hid = null
+                onState?.invoke("HID service disconnected")
+            }
+        }, BluetoothProfile.HID_DEVICE)
     }
 
     fun sendKey(mods: Int, key1: Int = 0, key2: Int = 0, key3: Int = 0, key4: Int = 0, key5: Int = 0, key6: Int = 0) {
@@ -74,7 +83,12 @@ class HidModule(private val context: Context) {
     fun sendMouse(buttons: Int, dx: Int, dy: Int, wheel: Int = 0) {
         val h = hid ?: return
         val d = connected ?: return
-        val data = byteArrayOf(buttons.toByte(), dx.coerceIn(-127,127).toByte(), dy.coerceIn(-127,127).toByte(), wheel.coerceIn(-127,127).toByte())
+        val data = byteArrayOf(
+            buttons.toByte(),
+            dx.coerceIn(-127, 127).toByte(),
+            dy.coerceIn(-127, 127).toByte(),
+            wheel.coerceIn(-127, 127).toByte()
+        )
         io.execute { h.sendReport(d, 2, data) }
     }
 

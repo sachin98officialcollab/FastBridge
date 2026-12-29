@@ -110,6 +110,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun startBridge() {
         startForegroundService(Intent(this, BridgeService::class.java))
+        BridgeService.instance?.hid?.onState = { msg ->
+            runOnUiThread { status.text = msg }
+        }
+        try {
+            startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(android.bluetooth.BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300))
+        } catch (_: Exception) {}
         status.text = "HID active. Pair \"FastBridge HID\" from Mac Bluetooth settings."
     }
 
