@@ -38,6 +38,8 @@ class TrackpadView(context: Context) : View(context) {
     private var twoFinger = false
     private var isDragging = false
     private var scrollAccum = 0f
+    private var accX = 0f
+    private var accY = 0f
     private var lastTwoY = 0f
     private var lastTapTime = 0L
 
@@ -124,7 +126,8 @@ class TrackpadView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 lastX = e.x; lastY = e.y
                 downTime = System.currentTimeMillis()
-                moved = 0f; twoFinger = false; isDragging = false; scrollAccum = 0f
+                moved = 0f; twoFinger = false; isDragging = false
+                scrollAccum = 0f; accX = 0f; accY = 0f
                 startRipple(e.x, e.y)
                 handler.postDelayed(dragRunnable, 340)
                 glow = 1f; invalidate()
@@ -135,7 +138,7 @@ class TrackpadView(context: Context) : View(context) {
                     handler.removeCallbacks(dragRunnable)
                     if (isDragging) { hid?.sendMouse(0, 0, 0); isDragging = false }
                     lastTwoY = (e.getY(0) + e.getY(1)) / 2f
-                    scrollAccum = 0f
+                    scrollAccum = 0f; accX = 0f; accY = 0f
                     glow = 1f; invalidate()
                 }
             }
@@ -144,20 +147,27 @@ class TrackpadView(context: Context) : View(context) {
                     val avgY = (e.getY(0) + e.getY(1)) / 2f
                     val dy = avgY - lastTwoY
                     lastTwoY = avgY
-                    scrollAccum += dy * 0.55f
+                    scrollAccum += dy * 0.35f
                     val steps = scrollAccum.toInt()
                     if (steps != 0) {
                         scrollAccum -= steps
                         hid?.sendMouse(0, 0, 0, steps.coerceIn(-127, 127))
                     }
                 } else {
-                    val dx = (e.x - lastX) * 1.35f
-                    val dy = (e.y - lastY) * 1.35f
+                    val rawDx = e.x - lastX
+                    val rawDy = e.y - lastY
                     lastX = e.x; lastY = e.y
-                    moved += hypot(dx, dy)
+                    moved += hypot(rawDx, rawDy)
                     if (moved > dpf(14f)) handler.removeCallbacks(dragRunnable)
-                    val ix = dx.toInt(); val iy = dy.toInt()
-                    if (ix != 0 || iy != 0) hid?.sendMouse(if (isDragging) 1 else 0, ix, iy)
+                    accX += rawDx * 0.40f
+                    accY += rawDy * 0.40f
+                    val ix = accX.toInt()
+                    val iy = accY.toInt()
+                    if (ix != 0 || iy != 0) {
+                        accX -= ix
+                        accY -= iy
+                        hid?.sendMouse(if (isDragging) 1 else 0, ix, iy)
+                    }
                 }
                 glow = 1f; invalidate()
             }
@@ -175,7 +185,7 @@ class TrackpadView(context: Context) : View(context) {
                         lastTapTime = now; startRipple(e.x, e.y)
                     }
                     }
-                downTime = 0; twoFinger = false
+                downTime = 0; twoFinger = false; accX = 0f; accY = 0f
                 animateGlow(0.3f)
             }
         }

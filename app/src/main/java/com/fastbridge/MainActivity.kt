@@ -165,7 +165,13 @@ class MainActivity : AppCompatActivity() {
         page1 = FrameLayout(this)
         trackpad = TrackpadView(this)
         page1.addView(trackpad, FrameLayout.LayoutParams(MP, MP).apply {
-            topMargin = dp(64); bottomMargin = dp(16); leftMargin = dp(12); rightMargin = dp(12)
+            topMargin = dp(64); bottomMargin = dp(16); leftMargin = dp(12); rightMargin = dp(72)
+        })
+
+        val cursorStrip = CursorStripView(this)
+        page1.addView(cursorStrip, FrameLayout.LayoutParams(dp(58), MP).apply {
+            gravity = Gravity.TOP or Gravity.END
+            topMargin = dp(64); bottomMargin = dp(92); rightMargin = dp(10)
         })
 
         val pill = LinearLayout(this).apply {
@@ -873,7 +879,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun startBridge() {
         startForegroundService(Intent(this, BridgeService::class.java))
-        discoverable()
+        window.decorView.postDelayed({
+            BridgeService.instance?.hid?.reconnectNow()
+        }, 700)
     }
 
     override fun onRequestPermissionsResult(req: Int, permissions: Array<out String>, grants: IntArray) {
