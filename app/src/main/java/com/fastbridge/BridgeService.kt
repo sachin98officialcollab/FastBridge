@@ -9,7 +9,6 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
 class BridgeService : Service() {
-
     var hid: HidModule? = null
     var files: FileModule? = null
 
@@ -24,11 +23,8 @@ class BridgeService : Service() {
         files = FileModule(this).also { it.startServer() }
         val n = buildNotification()
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            } else {
-                startForeground(1, n)
-            }
+            if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            else startForeground(1, n)
         } catch (_: Exception) {}
     }
 
@@ -40,7 +36,7 @@ class BridgeService : Service() {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         return NotificationCompat.Builder(this, "bridge")
             .setContentTitle("FastBridge")
-            .setContentText("Bluetooth HID active")
+            .setContentText("MacBook companion active")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .build()
     }

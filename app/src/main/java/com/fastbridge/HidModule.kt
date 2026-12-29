@@ -3,6 +3,8 @@ package com.fastbridge
 import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 
@@ -13,6 +15,7 @@ class HidModule(private val context: Context) {
     private val adapter: BluetoothAdapter? = mgr.adapter
     private var hid: BluetoothHidDevice? = null
     private var connected: BluetoothDevice? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hid-io").apply { priority = Thread.MAX_PRIORITY }
     }
@@ -24,24 +27,20 @@ class HidModule(private val context: Context) {
 
     private fun updateState(s: String) {
         state = s
-        onState?.invoke(s)
+        mainHandler.post { onState?.invoke(s) }
     }
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onConnectionStateChanged(device: BluetoothDevice, st: Int) {
             if (st == BluetoothProfile.STATE_CONNECTED) {
-                connected = device
-                isConnected = true
-                updateState("Connected to " + (device.name ?: "Mac"))
+                connected = device; isConnected = true; updateState("MacBook Connected")
             } else {
-                connected = null
-                isConnected = false
-                updateState("Disconnected")
+                connected = null; isConnected = false; updateState("Not Connected")
             }
         }
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, reg: Boolean) {
             registered = reg
-            updateState(if (reg) "HID registered. Make phone discoverable, then scan on Mac." else "HID registration failed")
+            updateState(if (reg) "HID Ready • Discoverable" else "HID registration failed")
         }
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {}
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {}
@@ -52,37 +51,22 @@ class HidModule(private val context: Context) {
     fun start() {
         if (adapter == null) { updateState("No Bluetooth adapter"); return }
         if (!adapter.isEnabled) { updateState("Bluetooth is OFF"); return }
-
         adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
                 val h = proxy as? BluetoothHidDevice
-                if (h == null) {
-                    updateState("Phone does not support Bluetooth HID Device profile")
-                    return
-                }
+                if (h == null) { updateState("Phone does not support Bluetooth HID Device profile"); return }
                 hid = h
                 val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "FastBridge HID",
-                    "Keyboard + Mouse",
-                    "FastBridge",
-                    BluetoothHidDevice.SUBCLASS1_COMBO,
-                    HID_REPORT_DESCRIPTOR
+                    "FastBridge HID", "Keyboard + Mouse", "FastBridge",
+                    BluetoothHidDevice.SUBCLASS1_COMBO, HID_REPORT_DESCRIPTOR
                 )
                 val ok = h.registerApp(sdp, null, null, ContextCompat.getMainExecutor(context), callback)
                 if (!ok) updateState("registerApp returned false (HID blocked by firmware?)")
             }
             override fun onServiceDisconnected(profile: Int) {
-                hid = null
-                updateState("HID service disconnected")
+                hid = null; updateState("HID service disconnected")
             }
         }, BluetoothProfile.HID_DEVICE)
-    }
-
-    private fun reportKey(mods: Int, usage: Int) {
-        val h = hid ?: return
-        val d = connected ?: return
-        val data = byteArrayOf(mods.toByte(), 0, usage.toByte(), 0, 0, 0, 0, 0)
-        io.execute { h.sendReport(d, 1, data) }
     }
 
     fun sendKey(mods: Int, key1: Int = 0, key2: Int = 0, key3: Int = 0, key4: Int = 0, key5: Int = 0, key6: Int = 0) {
@@ -99,10 +83,11 @@ class HidModule(private val context: Context) {
     fun sendKeyTap(mods: Int, usage: Int) {
         val h = hid ?: return
         val d = connected ?: return
-        val down = byteArrayOf(mods.toByte(), 0, usage.toByte(), 0, 0, 0, 0, 0)
-        val up = ByteArray(8)
         io.execute {
+            val down = byteArrayOf(mods.toByte(), 0, usage.toByte(), 0, 0, 0, 0, 0)
+            val up = ByteArray(8)
             h.sendReport(d, 1, down)
+            try { Thread.sleep(12) } catch (_: Exception) {}
             h.sendReport(d, 1, up)
         }
     }
@@ -119,15 +104,49 @@ class HidModule(private val context: Context) {
         io.execute { h.sendReport(d, 2, data) }
     }
 
-    fun sendTextChar(c: Char) {
-        val (mods, usage) = charToHid(c) ?: return
-        sendKeyTap(mods, usage)
+    fun sendDoubleClick() {
+        io.execute {
+            val h = hid ?: return@execute
+            val d = connected ?: return@execute
+            val down = byteArrayOf(1, 0, 0, 0)
+            val up = ByteArray(4)
+            h.sendReport(d, 2, down)
+            h.sendReport(d, 2, up)
+            try { Thread.sleep(45) } catch (_: Exception) {}
+            h.sendReport(d, 2, down)
+            h.sendReport(d, 2, up)
+        }
+    }
+
+    fun sendText(text: String, appendEnter: Boolean = false, onDone: (() -> Unit)? = null) {
+        io.execute {
+            val h = hid ?: return@execute
+            val d = connected ?: return@execute
+            val up = ByteArray(8)
+            for (ch in text) {
+                val mapped = charToHid(ch) ?: continue
+                val (mods, usage) = mapped
+                val down = byteArrayOf(mods.toByte(), 0, usage.toByte(), 0, 0, 0, 0, 0)
+                h.sendReport(d, 1, down)
+                try { Thread.sleep(10) } catch (_: Exception) {}
+                h.sendReport(d, 1, up)
+                try { Thread.sleep(6) } catch (_: Exception) {}
+            }
+            if (appendEnter) {
+                val enter = byteArrayOf(0, 0, 0x28, 0, 0, 0, 0, 0)
+                h.sendReport(d, 1, enter)
+                try { Thread.sleep(10) } catch (_: Exception) {}
+                h.sendReport(d, 1, up)
+            }
+            onDone?.let { mainHandler.post(it) }
+        }
     }
 
     private fun charToHid(c: Char): Pair<Int, Int>? {
+        val shift = 0x02
         return when {
             c in 'a'..'z' -> 0 to (0x04 + (c - 'a'))
-            c in 'A'..'Z' -> 0x02 to (0x04 + (c - 'A'))
+            c in 'A'..'Z' -> shift to (0x04 + (c - 'A'))
             c in '1'..'9' -> 0 to (0x1E + (c - '1'))
             c == '0' -> 0 to 0x27
             c == ' ' -> 0 to 0x2C
@@ -135,33 +154,37 @@ class HidModule(private val context: Context) {
             c == '\b' -> 0 to 0x2A
             c == '\t' -> 0 to 0x2B
             c == '-' -> 0 to 0x2D
-            c == '_' -> 0x02 to 0x2D
+            c == '_' -> shift to 0x2D
             c == '=' -> 0 to 0x2E
-            c == '+' -> 0x02 to 0x2E
+            c == '+' -> shift to 0x2E
             c == '[' -> 0 to 0x2F
+            c == '{' -> shift to 0x2F
             c == ']' -> 0 to 0x30
+            c == '}' -> shift to 0x30
+            c == '\\' -> 0 to 0x31
+            c == '|' -> shift to 0x31
             c == ';' -> 0 to 0x33
-            c == ':' -> 0x02 to 0x33
+            c == ':' -> shift to 0x33
             c == '\'' -> 0 to 0x34
-            c == '"' -> 0x02 to 0x34
+            c == '"' -> shift to 0x34
             c == '`' -> 0 to 0x35
-            c == '~' -> 0x02 to 0x35
+            c == '~' -> shift to 0x35
             c == ',' -> 0 to 0x36
-            c == '<' -> 0x02 to 0x36
+            c == '<' -> shift to 0x36
             c == '.' -> 0 to 0x37
-            c == '>' -> 0x02 to 0x37
+            c == '>' -> shift to 0x37
             c == '/' -> 0 to 0x38
-            c == '?' -> 0x02 to 0x38
-            c == '!' -> 0x02 to 0x1E
-            c == '@' -> 0x02 to 0x1F
-            c == '#' -> 0x02 to 0x20
-            c == '$' -> 0x02 to 0x21
-            c == '%' -> 0x02 to 0x22
-            c == '^' -> 0x02 to 0x23
-            c == '&' -> 0x02 to 0x24
-            c == '*' -> 0x02 to 0x25
-            c == '(' -> 0x02 to 0x26
-            c == ')' -> 0x02 to 0x27
+            c == '?' -> shift to 0x38
+            c == '!' -> shift to 0x1E
+            c == '@' -> shift to 0x1F
+            c == '#' -> shift to 0x20
+            c == '$' -> shift to 0x21
+            c == '%' -> shift to 0x22
+            c == '^' -> shift to 0x23
+            c == '&' -> shift to 0x24
+            c == '*' -> shift to 0x25
+            c == '(' -> shift to 0x26
+            c == ')' -> shift to 0x27
             else -> null
         }
     }
