@@ -1,0 +1,142 @@
+<!doctype html><html><head><meta charset="utf-8">
+<title>FastBridge P2P Receiver</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#080A09;color:#E9F5E4;font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:24px}
+.card{max-width:760px;margin:auto;background:#111513;border:1px solid rgba(200,255,54,.25);border-radius:20px;padding:22px}
+h1{color:#C8FF36;font-size:20px;letter-spacing:.04em;margin:0 0 6px}
+#room{font-size:34px;font-weight:800;color:#C8FF36;letter-spacing:.16em;margin:10px 0}
+#st{color:#C8FF36;font-size:13px;margin-top:12px}
+#log{color:#8A968C;font-size:12px;white-space:pre-wrap;margin-top:12px}
+button{background:#C8FF36;color:#080A09;border:0;border-radius:12px;padding:11px 18px;font-weight:700;cursor:pointer;margin:8px 8px 8px 0}
+.prog{height:8px;background:#202823;border-radius:8px;overflow:hidden;margin-top:10px}
+.prog>i{display:block;height:100%;width:0;background:#C8FF36}
+</style></head><body>
+<div class="card">
+<h1>FASTBRIDGE P2P RECEIVER</h1>
+<div>Room code — paste this in FastBridge:</div>
+<div id="room"></div>
+<button id="copy">COPY ROOM CODE</button>
+<button id="pick">1. Choose save folder</button>
+<div id="st">2. Waiting for phone offer…</div>
+<div class="prog"><i id="bar"></i></div>
+<div id="log"></div>
+</div>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script>
+let room = (location.hash.match(/room=([A-Za-z0-9]{6})/)||[])[1] || Math.random().toString(36).slice(2,8);
+room = room.toUpperCase();
+document.getElementById('room').textContent = room;
+location.hash = 'room=' + room;
+
+const st = document.getElementById('st'), log = document.getElementById('log'), bar = document.getElementById('bar');
+let dirHandle = null, writable = null, cur = null, offset = 0, total = 0, chain = Promise.resolve();
+let pc = null, dc = null, pendingIce = [];
+
+function say(s){ log.textContent += s + '\n'; }
+function enqueue(fn){ chain = chain.then(fn).catch(e => say('ERR ' + e.message)); }
+
+document.getElementById('copy').onclick = () => {
+  navigator.clipboard.writeText(room).then(()=> st.textContent = 'Room code copied: ' + room);
+};
+
+document.getElementById('pick').onclick = async () => {
+  try {
+    dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    st.textContent = 'Folder ready. Waiting for phone offer…';
+    say('Folder ready');
+  } catch (e) { st.textContent = 'Folder pick cancelled: ' + e.message; }
+};
+
+const topic = 'fastbridge/v1/' + room;
+const mqttc = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+  clientId: 'mac_' + Math.random().toString(16).slice(2),
+  reconnectPeriod: 2000
+});
+
+const ice = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+  ]
+};
+
+mqttc.on('connect', () => { mqttc.subscribe(topic); say('Broker connected topic ' + topic); });
+mqttc.on('error', e => say('MQTT err ' + e.message));
+
+mqttc.on('message', (t, payload) => {
+  let msg; try { msg = JSON.parse(payload.toString()); } catch { return; }
+  say('msg: ' + msg.type);
+  if (msg.type === 'offer') {
+    pc = new RTCPeerConnection(ice);
+    pc.onicecandidate = e => {
+      if (e.candidate) mqttc.publish(topic, JSON.stringify({ type: 'ice', candidate: e.candidate }));
+    };
+    pc.onconnectionstatechange = () => { say('conn: ' + pc.connectionState); st.textContent = 'Connection: ' + pc.connectionState; };
+    pc.oniceconnectionstatechange = () => { say('ice: ' + pc.iceConnectionState); };
+    pc.ondatachannel = e => {
+      dc = e.channel;
+      dc.binaryType = 'arraybuffer';
+      dc.bufferedAmountLowThreshold = 512 * 1024;
+      dc.onopen = () => { say('Channel open'); };
+      dc.onmessage = ev => {
+        if (typeof ev.data === 'string') {
+          let m; try { m = JSON.parse(ev.data); } catch { return; }
+          say('dc: ' + m.type);
+          if (m.type === 'hello') {
+            enqueue(async () => {
+              try {
+                if (!dirHandle) throw new Error('Choose save folder first');
+                if (writable) { try { await writable.close(); } catch {} writable = null; }
+                const fh = await dirHandle.getFileHandle(m.name, { create: true });
+                writable = await fh.createWritable({ keepExistingData: true });
+                const existing = (await fh.getFile()).size;
+                cur = { name: m.name, size: m.size, offset: existing };
+                offset = existing; total = m.size;
+                dc.send(JSON.stringify({ type: 'resume', offset: existing }));
+                st.textContent = 'Receiving ' + m.name + ' from ' + existing + ' / ' + m.size;
+              } catch (e) { dc.send(JSON.stringify({ type: 'error', message: e.message })); st.textContent = 'Error: ' + e.message; }
+            });
+          }
+          if (m.type === 'done') {
+            enqueue(async () => {
+              try {
+                if (writable) { await writable.close(); writable = null; }
+                st.textContent = 'Saved ' + (cur ? cur.name : 'file') + ' (' + total + ' bytes)';
+                dc.send(JSON.stringify({ type: 'done' }));
+                bar.style.width = '100%';
+              } catch (e) { say('close err ' + e.message); }
+            });
+          }
+        } else {
+          const buf = new Uint8Array(ev.data);
+          enqueue(async () => {
+            if (!writable) return;
+            const pos = offset; offset += buf.length;
+            await writable.write({ type: 'write', position: pos, data: buf });
+            if (dc && dc.readyState === 'open' && dc.bufferedAmount < 256 * 1024) dc.send(JSON.stringify({ type: 'ack', offset }));
+            st.textContent = 'Receiving ' + (cur ? cur.name : '') + '  ' + offset + ' / ' + total;
+            bar.style.width = total ? ((offset * 100 / total).toFixed(1) + '%') : '0%';
+          });
+        }
+      };
+    };
+    (async () => {
+      try {
+        await pc.setRemoteDescription(msg.sdp);
+        for (const c of pendingIce) { try { await pc.addIceCandidate(c); } catch {} }
+        pendingIce = [];
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        mqttc.publish(topic, JSON.stringify({ type: 'answer', sdp: pc.localDescription }));
+        say('Answer sent');
+        st.textContent = 'Answer sent. Waiting for data channel…';
+      } catch (e) { say('offer err ' + e.message); }
+    })();
+  }
+  if (msg.type === 'ice') {
+    if (!pc) pendingIce.push(msg.candidate);
+    else { try { pc.addIceCandidate(msg.candidate); } catch {} }
+  }
+});
+</script></body></html>
