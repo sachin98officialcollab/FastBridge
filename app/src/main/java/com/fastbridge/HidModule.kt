@@ -17,22 +17,31 @@ class HidModule(private val context: Context) {
         Thread(r, "hid-io").apply { priority = Thread.MAX_PRIORITY }
     }
 
+    @Volatile var state: String = "Starting HID..."
+    @Volatile var registered: Boolean = false
+    @Volatile var isConnected: Boolean = false
     var onState: ((String) -> Unit)? = null
-    var registered = false
-        private set
+
+    private fun updateState(s: String) {
+        state = s
+        onState?.invoke(s)
+    }
 
     private val callback = object : BluetoothHidDevice.Callback() {
-        override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
-            if (state == BluetoothProfile.STATE_CONNECTED) {
+        override fun onConnectionStateChanged(device: BluetoothDevice, st: Int) {
+            if (st == BluetoothProfile.STATE_CONNECTED) {
                 connected = device
-                onState?.invoke("HID connected: \${device.name}")
+                isConnected = true
+                updateState("Connected to " + (device.name ?: "Mac"))
             } else {
-                onState?.invoke("HID disconnected")
+                connected = null
+                isConnected = false
+                updateState("Disconnected")
             }
         }
-        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-            this@HidModule.registered = registered
-            onState?.invoke(if (registered) "HID registered. Open Bluetooth -> Pair new device on phone, then scan on Mac." else "HID registration failed")
+        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, reg: Boolean) {
+            registered = reg
+            updateState(if (reg) "HID registered. Make phone discoverable, then scan on Mac." else "HID registration failed")
         }
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {}
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {}
@@ -41,32 +50,39 @@ class HidModule(private val context: Context) {
     }
 
     fun start() {
-        if (adapter == null) { onState?.invoke("No Bluetooth adapter"); return }
-        if (!adapter.isEnabled) { onState?.invoke("Bluetooth is OFF"); return }
+        if (adapter == null) { updateState("No Bluetooth adapter"); return }
+        if (!adapter.isEnabled) { updateState("Bluetooth is OFF"); return }
 
         adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
                 val h = proxy as? BluetoothHidDevice
                 if (h == null) {
-                    onState?.invoke("Phone does not support Bluetooth HID Device profile")
+                    updateState("Phone does not support Bluetooth HID Device profile")
                     return
                 }
                 hid = h
                 val sdp = BluetoothHidDeviceAppSdpSettings(
                     "FastBridge HID",
-                    "Low-latency keyboard + mouse",
+                    "Keyboard + Mouse",
                     "FastBridge",
                     BluetoothHidDevice.SUBCLASS1_COMBO,
                     HID_REPORT_DESCRIPTOR
                 )
                 val ok = h.registerApp(sdp, null, null, ContextCompat.getMainExecutor(context), callback)
-                if (!ok) onState?.invoke("registerApp returned false (HID profile blocked by firmware?)")
+                if (!ok) updateState("registerApp returned false (HID blocked by firmware?)")
             }
             override fun onServiceDisconnected(profile: Int) {
                 hid = null
-                onState?.invoke("HID service disconnected")
+                updateState("HID service disconnected")
             }
         }, BluetoothProfile.HID_DEVICE)
+    }
+
+    private fun reportKey(mods: Int, usage: Int) {
+        val h = hid ?: return
+        val d = connected ?: return
+        val data = byteArrayOf(mods.toByte(), 0, usage.toByte(), 0, 0, 0, 0, 0)
+        io.execute { h.sendReport(d, 1, data) }
     }
 
     fun sendKey(mods: Int, key1: Int = 0, key2: Int = 0, key3: Int = 0, key4: Int = 0, key5: Int = 0, key6: Int = 0) {
@@ -80,6 +96,17 @@ class HidModule(private val context: Context) {
         io.execute { h.sendReport(d, 1, data) }
     }
 
+    fun sendKeyTap(mods: Int, usage: Int) {
+        val h = hid ?: return
+        val d = connected ?: return
+        val down = byteArrayOf(mods.toByte(), 0, usage.toByte(), 0, 0, 0, 0, 0)
+        val up = ByteArray(8)
+        io.execute {
+            h.sendReport(d, 1, down)
+            h.sendReport(d, 1, up)
+        }
+    }
+
     fun sendMouse(buttons: Int, dx: Int, dy: Int, wheel: Int = 0) {
         val h = hid ?: return
         val d = connected ?: return
@@ -90,6 +117,53 @@ class HidModule(private val context: Context) {
             wheel.coerceIn(-127, 127).toByte()
         )
         io.execute { h.sendReport(d, 2, data) }
+    }
+
+    fun sendTextChar(c: Char) {
+        val (mods, usage) = charToHid(c) ?: return
+        sendKeyTap(mods, usage)
+    }
+
+    private fun charToHid(c: Char): Pair<Int, Int>? {
+        return when {
+            c in 'a'..'z' -> 0 to (0x04 + (c - 'a'))
+            c in 'A'..'Z' -> 0x02 to (0x04 + (c - 'A'))
+            c in '1'..'9' -> 0 to (0x1E + (c - '1'))
+            c == '0' -> 0 to 0x27
+            c == ' ' -> 0 to 0x2C
+            c == '\n' -> 0 to 0x28
+            c == '\b' -> 0 to 0x2A
+            c == '\t' -> 0 to 0x2B
+            c == '-' -> 0 to 0x2D
+            c == '_' -> 0x02 to 0x2D
+            c == '=' -> 0 to 0x2E
+            c == '+' -> 0x02 to 0x2E
+            c == '[' -> 0 to 0x2F
+            c == ']' -> 0 to 0x30
+            c == ';' -> 0 to 0x33
+            c == ':' -> 0x02 to 0x33
+            c == '\'' -> 0 to 0x34
+            c == '"' -> 0x02 to 0x34
+            c == '`' -> 0 to 0x35
+            c == '~' -> 0x02 to 0x35
+            c == ',' -> 0 to 0x36
+            c == '<' -> 0x02 to 0x36
+            c == '.' -> 0 to 0x37
+            c == '>' -> 0x02 to 0x37
+            c == '/' -> 0 to 0x38
+            c == '?' -> 0x02 to 0x38
+            c == '!' -> 0x02 to 0x1E
+            c == '@' -> 0x02 to 0x1F
+            c == '#' -> 0x02 to 0x20
+            c == '$' -> 0x02 to 0x21
+            c == '%' -> 0x02 to 0x22
+            c == '^' -> 0x02 to 0x23
+            c == '&' -> 0x02 to 0x24
+            c == '*' -> 0x02 to 0x25
+            c == '(' -> 0x02 to 0x26
+            c == ')' -> 0x02 to 0x27
+            else -> null
+        }
     }
 
     companion object {

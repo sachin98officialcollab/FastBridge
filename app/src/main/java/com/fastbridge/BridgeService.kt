@@ -15,16 +15,12 @@ class BridgeService : Service() {
 
     companion object {
         @Volatile var instance: BridgeService? = null
-        @Volatile var lastHidState: String = "Starting HID..."
     }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
-        hid = HidModule(this).also { h ->
-            h.onState = { msg -> lastHidState = msg }
-            h.start()
-        }
+        hid = HidModule(this).also { it.start() }
         files = FileModule(this).also { it.startServer() }
         val n = buildNotification()
         try {
@@ -43,8 +39,8 @@ class BridgeService : Service() {
         val ch = NotificationChannel("bridge", "Bridge", NotificationManager.IMPORTANCE_LOW)
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         return NotificationCompat.Builder(this, "bridge")
-            .setContentTitle("FastBridge running")
-            .setContentText("Bluetooth HID + HTTP server")
+            .setContentTitle("FastBridge")
+            .setContentText("Bluetooth HID active")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .build()
     }
