@@ -262,7 +262,7 @@ class P2PModule(private val ctx: Context) {
                 .put("size", p.size)
                 .put("chunk", 16384)
                 .toString()
-            sendBytes(hello.toByteArray())
+            sendText(hello)
             resumeLatch.await(1500, TimeUnit.MILLISECONDS)
 
             var sent = resumeOffset
@@ -283,12 +283,12 @@ class P2PModule(private val ctx: Context) {
                     val n = input.read(buf)
                     if (n <= 0) break
                     val chunk = if (n == buf.size) buf else buf.copyOf(n)
-                    sendBytes(chunk)
+                    sendBinary(chunk)
                     sent += n
                     postProgress(sent, p.size)
                 }
             }
-            sendBytes(JSONObject().put("type", "done").toString().toByteArray())
+            sendText(JSONObject().put("type", "done").toString())
             postStatus("Sent ${p.name}. Waiting receiver save…")
         } catch (e: Exception) {
             postStatus("Send error: ${e.message}")
@@ -298,12 +298,15 @@ class P2PModule(private val ctx: Context) {
         }
     }
 
-    private fun sendBytes(b: ByteArray) {
+    private fun sendFrame(b: ByteArray, binary: Boolean) {
         val d = dc ?: return
         while (true) {
-            val buf = DataChannel.Buffer(ByteBuffer.wrap(b), false)
+            val buf = DataChannel.Buffer(ByteBuffer.wrap(b), binary)
             if (d.send(buf)) return
             try { Thread.sleep(2) } catch (_: Exception) {}
         }
     }
+
+    private fun sendText(s: String) = sendFrame(s.toByteArray(Charsets.UTF_8), false)
+    private fun sendBinary(b: ByteArray) = sendFrame(b, true)
 }
