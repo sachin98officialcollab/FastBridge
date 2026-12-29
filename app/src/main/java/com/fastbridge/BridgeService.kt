@@ -15,12 +15,16 @@ class BridgeService : Service() {
 
     companion object {
         @Volatile var instance: BridgeService? = null
+        @Volatile var lastHidState: String = "Starting HID..."
     }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
-        hid = HidModule(this).also { it.start() }
+        hid = HidModule(this).also { h ->
+            h.onState = { msg -> lastHidState = msg }
+            h.start()
+        }
         files = FileModule(this).also { it.startServer() }
         val n = buildNotification()
         try {
@@ -29,9 +33,7 @@ class BridgeService : Service() {
             } else {
                 startForeground(1, n)
             }
-        } catch (_: Exception) {
-            // Do not crash if Bluetooth permission is not ready yet
-        }
+        } catch (_: Exception) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -42,7 +44,7 @@ class BridgeService : Service() {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         return NotificationCompat.Builder(this, "bridge")
             .setContentTitle("FastBridge running")
-            .setContentText("Bluetooth HID ready")
+            .setContentText("Bluetooth HID + HTTP server")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .build()
     }
