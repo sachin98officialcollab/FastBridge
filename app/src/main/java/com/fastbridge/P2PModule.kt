@@ -66,7 +66,8 @@ class P2PModule(private val ctx: Context) {
                     .useMqttVersion5()
                     .identifier("fb_phone_" + UUID.randomUUID().toString().take(8))
                     .serverHost("broker.emqx.io")
-                    .serverPort(1883)
+                    .serverPort(8883)
+                    .sslWithDefaultConfig()
                     .buildBlocking()
                 m.connect()
                 mqtt = m
@@ -106,7 +107,7 @@ class P2PModule(private val ctx: Context) {
 
     private fun iceServers(): List<PeerConnection.IceServer> = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:global.stun.twilio.com:3478").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder(listOf(
             "turn:openrelay.metered.ca:80",
             "turn:openrelay.metered.ca:443",
