@@ -180,7 +180,7 @@ class MainActivity : AppCompatActivity() {
             background = rounded(0xCC111513.toInt(), 18f, T.NEON_STROKE, 0.7f)
             setPadding(dp(12), dp(7), dp(14), dp(7))
             isClickable = true
-            setOnClickListener { vib(); discoverable() }
+            setOnClickListener { manualConnectOrPair() }
         }
         indDot = View(this).apply {
             background = oval(T.RED)
@@ -261,7 +261,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = rounded(T.SURFACE_2, 14f, T.NEON_STROKE, 0.5f)
             setPadding(dp(8), dp(5), dp(10), dp(5)); isClickable = true
-            setOnClickListener { vib(); discoverable() }
+            setOnClickListener { manualConnectOrPair() }
         }
         hDot = View(this).apply {
             background = oval(T.RED)
@@ -856,6 +856,15 @@ class MainActivity : AppCompatActivity() {
         mod.start(code)
     }
 
+    private fun manualConnectOrPair() {
+        val hid = BridgeService.instance?.hid
+        if (hid != null && hid.hasSavedMac()) {
+            hid.reconnectNow()
+        } else {
+            discoverable()
+        }
+    }
+
     private fun discoverable() {
         try {
             startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
@@ -879,9 +888,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun startBridge() {
         startForegroundService(Intent(this, BridgeService::class.java))
-        window.decorView.postDelayed({
-            BridgeService.instance?.hid?.reconnectNow()
-        }, 700)
     }
 
     override fun onRequestPermissionsResult(req: Int, permissions: Array<out String>, grants: IntArray) {

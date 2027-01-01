@@ -11,8 +11,8 @@ android {
         applicationId = "com.fastbridge"
         minSdk = 28
         targetSdk = 34
-        versionCode = 9
-        versionName = "3.9"
+        versionCode = 10
+        versionName = "4.0"
     }
 
     buildTypes {

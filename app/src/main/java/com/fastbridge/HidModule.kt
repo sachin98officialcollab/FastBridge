@@ -21,7 +21,6 @@ class HidModule(private val context: Context) {
     private var hid: BluetoothHidDevice? = null
     private var connected: BluetoothDevice? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val reconnectHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hid-io").apply { priority = Thread.MAX_PRIORITY }
     }
@@ -32,7 +31,6 @@ class HidModule(private val context: Context) {
     var onState: ((String) -> Unit)? = null
 
     private var receiverRegistered = false
-    private var attempt = 0
     private var proxyRequested = false
 
     private fun updateState(s: String) {
@@ -47,7 +45,6 @@ class HidModule(private val context: Context) {
                 when (st) {
                     BluetoothAdapter.STATE_ON -> {
                         proxyRequested = false
-                        attempt = 0
                         start()
                     }
                     BluetoothAdapter.STATE_OFF -> updateState("Bluetooth is OFF")
@@ -62,18 +59,18 @@ class HidModule(private val context: Context) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     connected = device
                     isConnected = true
-                    attempt = 0
-                    reconnectHandler.removeCallbacks(reconnectRunnable)
                     try {
-                        prefs.edit().putString("hid_last_mac", device.address).apply()
+                        prefs.edit()
+                            .putString("hid_last_mac", device.address)
+                            .putString("hid_last_name", device.name ?: "MacBook")
+                            .apply()
                     } catch (_: Exception) {}
                     updateState("MacBook Connected")
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     connected = null
                     isConnected = false
-                    updateState("Not Connected")
-                    scheduleReconnect(800)
+                    updateState("HID Ready • Waiting for Mac")
                 }
                 BluetoothProfile.STATE_CONNECTING -> updateState("Connecting to MacBook…")
             }
@@ -81,33 +78,13 @@ class HidModule(private val context: Context) {
 
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, reg: Boolean) {
             registered = reg
-            updateState(if (reg) "HID Ready • Connecting to MacBook…" else "HID registration failed")
-            if (reg) {
-                attempt = 0
-                scheduleReconnect(250)
-            }
+            updateState(if (reg) "HID Ready • Waiting for Mac" else "HID registration failed")
         }
 
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {}
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {}
         override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {}
         override fun onInterruptData(device: BluetoothDevice, reportId: Byte, data: ByteArray) {}
-    }
-
-    private val reconnectRunnable = object : Runnable {
-        override fun run() {
-            if (isConnected) return
-            if (tryAutoConnect()) {
-                scheduleReconnect(1800)
-            } else {
-                scheduleReconnect(3000)
-            }
-        }
-    }
-
-    private fun scheduleReconnect(delayMs: Long) {
-        reconnectHandler.removeCallbacks(reconnectRunnable)
-        if (!isConnected) reconnectHandler.postDelayed(reconnectRunnable, delayMs)
     }
 
     private fun startProfileProxy() {
@@ -155,44 +132,38 @@ class HidModule(private val context: Context) {
         startProfileProxy()
     }
 
-    private fun isTargetMac(d: BluetoothDevice): Boolean {
-        val nm = try { d.name ?: "" } catch (_: Exception) { "" }
-        if (nm.contains("Mac", true) || nm.contains("Sachin", true) || nm.contains("Book", true)) return true
-        try {
-            if (d.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.COMPUTER) return true
-        } catch (_: Exception) {}
-        return false
-    }
+    fun hasSavedMac(): Boolean = !prefs.getString("hid_last_mac", null).isNullOrEmpty()
 
-    private fun tryAutoConnect(): Boolean {
-        val h = hid ?: return false
-        if (!registered) return false
-        val bonded = try { adapter?.bondedDevices } catch (_: Exception) { null } ?: return false
-        if (bonded.isEmpty()) return false
-
-        val lastMac = prefs.getString("hid_last_mac", null)
-        val ordered = mutableListOf<BluetoothDevice>()
-        if (lastMac != null) {
-            bonded.firstOrNull { it.address == lastMac }?.let { ordered.add(it) }
-        }
-        bonded.filter { isTargetMac(it) && !ordered.contains(it) }.forEach { ordered.add(it) }
-
-        for (d in ordered) {
-            val connState = try { h.getConnectionState(d) } catch (_: Exception) { BluetoothProfile.STATE_DISCONNECTED }
-            if (connState == BluetoothProfile.STATE_CONNECTED || connState == BluetoothProfile.STATE_CONNECTING) {
-                return true
-            }
-            try { h.connect(d) } catch (_: Exception) {}
-            return true
-        }
-        return false
-    }
-
+    /**
+     * Manual-only reconnect to the exact saved MacBook MAC.
+     * Does NOT loop and NEVER touches other bonded computers like LAPTOP-...
+     */
     fun reconnectNow() {
-        attempt = 0
+        val h = hid
+        if (h == null || !registered) {
+            updateState("HID not ready yet. Tap PAIR if first time.")
+            return
+        }
+        val macAddr = prefs.getString("hid_last_mac", null)
+        if (macAddr.isNullOrEmpty()) {
+            updateState("No paired Mac saved. Tap PAIR once.")
+            return
+        }
+        val bonded = try { adapter?.bondedDevices } catch (_: Exception) { null } ?: return
+        val target = bonded.firstOrNull { it.address.equals(macAddr, ignoreCase = true) }
+        if (target == null) {
+            updateState("Saved Mac not in bonded list. Tap PAIR again.")
+            return
+        }
+        val st = try { h.getConnectionState(target) } catch (_: Exception) { BluetoothProfile.STATE_DISCONNECTED }
+        if (st == BluetoothProfile.STATE_CONNECTED || st == BluetoothProfile.STATE_CONNECTING) {
+            updateState("Already connecting/connected")
+            return
+        }
         updateState("Connecting to MacBook…")
-        reconnectHandler.removeCallbacks(reconnectRunnable)
-        if (!tryAutoConnect()) scheduleReconnect(600)
+        try { h.connect(target) } catch (_: Exception) {
+            updateState("Connect failed. Wake Mac Bluetooth and tap again.")
+        }
     }
 
     fun sendKey(mods: Int, key1: Int = 0, key2: Int = 0, key3: Int = 0, key4: Int = 0, key5: Int = 0, key6: Int = 0) {
